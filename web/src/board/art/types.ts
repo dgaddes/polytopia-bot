@@ -19,6 +19,7 @@ export interface UnitArt {
   body: Container;
   flash: Container | null; // a copy blended additively for hit flashes
   hp: { x: number; y: number; size: number; shadow: boolean };
+  badge: Container; // backing disc of the health number; the board shows it only when it tells you something
   veteran: Container; // badge for veteran units
   glow: Container | null; // the figure alone, which the board fills and blurs into the halo of a unit that can still act
 }
@@ -47,7 +48,7 @@ export interface BoardArt {
   // Attack preview mark for a unit that would die, centred at (x, y), `size` across.
   skull(x: number, y: number, size: number): Container;
   labelBand(team: Team): { color: number; alpha: number };
-  // City growth bar: `segments` cells, `amount` of it filled, centred, `width` wide, top at y = 33.
+  // City growth bar: `segments` cells, `amount` of it filled, centred, `width` wide, under the name band.
   paintBar(g: Graphics, width: number, segments: number, amount: number): void;
   // Harvest effect: the resource rising off the tile, base at y = 20.
   resourceIcon(resource: number): Container | null;

@@ -114,6 +114,9 @@ export function Status() {
   const d = game.data;
   let message = "Connecting to the game engine",
     busy = false;
+  // Whose move it is in a live game you play: colours the status pill (blue you, red the bot).
+  const live = d && (d.mode === "play" || d.mode === "agent") && !d.terminated && !d.truncated && d.frame_index === d.frames - 1;
+  const turn = live ? (d.current_player === d.seat ? " turn-you" : " turn-bot") : "";
   if (game.statusOverride) {
     message = game.statusOverride;
     busy = game.busy;
@@ -159,7 +162,7 @@ export function Status() {
       id="status"
       role="status"
       aria-live="polite"
-      className={(busy ? "busy" : "") + (d?.terminated || d?.truncated ? " terminal" : "")}
+      className={(busy ? "busy" : "") + (d?.terminated || d?.truncated ? " terminal" : "") + turn}
     >
       <span className="status-dot" />
       <span id="status-text">{message}</span>

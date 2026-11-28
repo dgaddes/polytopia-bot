@@ -87,6 +87,8 @@ interface LabelView {
 }
 interface UnitView extends Container {
   hp?: BitmapText;
+  badge?: Container; // health disc, number and kill pips: hidden while the unit is at full health
+  maxHealth?: number;
   body?: Container;
   flash?: Container;
   glow?: Container;
@@ -113,6 +115,8 @@ interface Running {
 }
 
 export class BoardScene {
+  // Full health per unit kind (from the server's rules); a badge shows only below it, or on hover/selection.
+  static maxHealth: Record<number, number> = {};
   readonly app = new Application();
   // A render group: panning/zooming changes one GPU transform instead of
   // re-walking every tile, unit and label.
@@ -293,7 +297,9 @@ export class BoardScene {
   // Tile width that fits the whole board in the view.
   private fitTile() {
     const n = this.size;
-    return Math.min(110, (this.w - 100) / n, (this.h - 190) / (n * 0.6));
+    // Room for the top bar and status (~100 px) and the bottom bars (~170 px with the replay bar) so
+    // neither covers the board.
+    return Math.min(110, (this.w - 100) / n, (this.h - 270) / (n * 0.6));
   }
   // Zoom range: in to 2.7x; out to 0.45x, or far enough to see the whole board when the art opens close in.
   private clampZoom(z: number) {
@@ -309,7 +315,7 @@ export class BoardScene {
     this.k = tw / TW;
     const th = tw * 0.6;
     this.ox = this.w / 2 + this.pan.x;
-    this.oy = (this.h - 50) / 2 - ((n - 1) * th) / 2 + this.pan.y;
+    this.oy = (this.h - 70) / 2 - ((n - 1) * th) / 2 + this.pan.y;
     const v = this.observation?.visible_state;
     // Close-in cameras (mobile, or art that opens close in) centre on the player's capital.
     if ((mobile || open !== null) && v) {
@@ -396,7 +402,13 @@ export class BoardScene {
     });
     const hover = (tile: number | null) => {
       if (tile === this.hovered) return;
+      const was = this.hovered;
       this.hovered = tile;
+      for (const t of [was, tile]) {
+        const unit = t === null ? undefined : this.tiles[t]?.unit;
+        if (unit && t !== null) this.showBadge(unit, t);
+      }
+      this.invalidate();
       this.onHover?.(tile);
     };
     wrap.addEventListener("pointermove", (e) => {
@@ -677,13 +689,26 @@ export class BoardScene {
       art.flash.alpha = 0;
       c.flash = c.addChild(art.flash);
     }
+    const badge = new Container();
+    badge.addChild(art.badge);
     c.hp = this.text(Math.ceil(u.health), art.hp.size, "#ffffff", art.hp.shadow);
     c.hp.position.set(art.hp.x, art.hp.y);
     c.shownHealth = Math.ceil(u.health);
-    c.addChild(c.hp);
-    if (u.kills && !u.veteran) c.addChild(this.art.xp(Math.min(3, u.kills)));
+    c.maxHealth = (BoardScene.maxHealth[u.kind] ?? 10) + (u.veteran ? 5 : 0);
+    badge.addChild(c.hp);
+    if (u.kills && !u.veteran) badge.addChild(this.art.xp(Math.min(3, u.kills)));
+    c.badge = c.addChild(badge);
     if (u.veteran) c.addChild(art.veteran);
+    this.showBadge(c, u.tile);
     return c;
+  }
+  private showBadge(view: UnitView, tile: number) {
+    if (!view.badge) return;
+    view.badge.visible =
+      (view.shownHealth ?? 0) < (view.maxHealth ?? 0) || tile === this.selected || tile === this.hovered;
+  }
+  private updateBadges() {
+    for (const [tile, view] of this.tiles.entries()) if (view?.unit) this.showBadge(view.unit, tile);
   }
   // An effect star `size` across, wrapped so the effect can scale and move it freely.
   private starNode(size: number) {
@@ -693,7 +718,7 @@ export class BoardScene {
   }
   // Capitals reserve room on the left for their icon.
   private labelWidth(tile: number, capital: boolean) {
-    return Math.max(62, cityName(tile).length * 6 + 26) + (capital ? 12 : 0);
+    return Math.max(50, cityName(tile).length * 5.4 + 22) + (capital ? 10 : 0);
   }
   private label(
     v: VisibleState,
@@ -710,15 +735,20 @@ export class BoardScene {
       width = this.labelWidth(tile, capital),
       team = this.team(owner);
     const band = this.art.labelBand(team);
-    c.addChild(shape(`label:${width}:${band.color}:${band.alpha}`, (g) => g.roundRect(-width / 2, 15, width, 16, 2).fill(band)));
-    const name = this.text(cityName(tile), 12);
-    name.position.set(capital ? -3 : -9, 23);
-    const lv = this.text(level, 12);
-    lv.position.set(width / 2 - 6, 23);
+    // A compact name band just below the city's tile, so units standing in the city stay visible.
+    c.addChild(
+      shape(`label:${width}:${band.color}:${band.alpha}`, (g) =>
+        g.roundRect(-width / 2, 21, width, 12.5, 6.25).fill(band).stroke({ width: 0.8, color: 0xffffff, alpha: 0.35 }),
+      ),
+    );
+    const name = this.text(cityName(tile), 10);
+    name.position.set(capital ? -3 : -8, 27.5);
+    const lv = this.text(level, 10);
+    lv.position.set(width / 2 - 6, 27.5);
     c.addChild(name, lv);
-    c.addChild(this.art.star(width / 2 - 16, 23, 11));
+    c.addChild(this.art.star(width / 2 - 14, 27.5, 9));
     if (capital) {
-      const cap = this.art.capitalIcon(-width / 2 + 5, 23, 11);
+      const cap = this.art.capitalIcon(-width / 2 + 5, 27.5, 9);
       if (cap) c.addChild(cap);
     }
     const bar = new Graphics();
@@ -745,6 +775,7 @@ export class BoardScene {
       if (view.unit?.glow) view.unit.glow.visible = !this.running && this.movable.has(tile);
       if (view.unit?.body) view.unit.body.filters = !this.running && this.spent.has(tile) ? SPENT_DIM() : null;
     }
+    this.updateBadges();
     this.outline.clear();
     this.outlineTop.clear();
     if (territory) {
@@ -999,6 +1030,7 @@ export class BoardScene {
       if (view.hp && hp !== view.shownHealth) {
         view.hp.text = String(hp);
         view.shownHealth = hp;
+        if (view.badge && hp < (view.maxHealth ?? 0)) view.badge.visible = true;
       }
     });
     for (const pp of plan.pops) {

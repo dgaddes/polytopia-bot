@@ -3,7 +3,7 @@
 // imperatively so frame-rate work never passes through React.
 import { api, job, waitJob } from "../api/client.ts";
 import type { Current, FrameData, Layer, LegalAction, Library, Meta, Series } from "../api/types.ts";
-import type { BoardScene, HealthPreview } from "../board/BoardScene.ts";
+import { BoardScene, type HealthPreview } from "../board/BoardScene.ts";
 import { cityTerritory } from "./vocab.ts";
 
 export type DialogState =
@@ -659,6 +659,7 @@ export class GameController {
   async init() {
     try {
       this.meta = await api<Meta>("/api/meta");
+      BoardScene.maxHealth = Object.fromEntries(this.meta.rules.units.map((u) => [u.id, u.health]));
       this.emit();
       const saved = JSON.parse(storage.get("bardur-current") || "null") as Current | null;
       const lib = await api<Library>("/api/library");
