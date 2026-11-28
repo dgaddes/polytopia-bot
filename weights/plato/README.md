@@ -109,3 +109,9 @@ trained public value head for turn search; use its raw policy. The privileged cr
   search at play time. Plato has no fog-of-war value head.
 - **Not certified.** The training rule changed mid-stage, so no ablation separates the effect of the cap = loss rule
   from time and learning-rate annealing. Costs are estimates.
+
+## Reference copy
+
+These files are the original Plato release and stay unchanged. heroX (docs/herox.md) builds on them without modifying
+them: its checkpoints are separate files under `runs/herox/`. Studio serves Plato by default. **Policy** mode plays
+this raw network, one forward pass per move. **Search** mode adds averaged turn search scored by `final-critic.npz`.
