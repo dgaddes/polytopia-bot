@@ -162,6 +162,17 @@ class Lanes:
         return np.asarray(self.batch.terminal_rewards())
 
 
+def _value(params, features):
+    """A lane's score from the mover's view: a heroX checkpoint (rl/herox.py, as value_params) scores with its value
+    token's p(win) - p(loss) (plan 0: its trunk does not depend on the plan unless input FiLM was trained); any other
+    network with its own value head (transformer-v3 policies have none and score 0)."""
+    if 'heads' in params:
+        from . import herox
+        encoded = herox.encode(params, features.board, features.global_state, 0)
+        return herox.wdl_value(herox.value_heads(params, encoded)['wdl'])
+    return network.trunk(params, features)[2]
+
+
 class _Nets:
     """Jitted network calls over a batch of lanes (packed views in, choices / values out)."""
 
@@ -174,10 +185,28 @@ class _Nets:
             return tempered_sample(params, features(view), masks, key, size=size, temperature=temperature,
                                    greedy=greedy, force=force, forced=(ff, fs))
         self.sample = jax.jit(jax.vmap(sample, in_axes=(None, 0, 0, 0, 0, 0, 0, 0, 0)))
-        self.value = jax.jit(jax.vmap(lambda params, view: network.trunk(params, features(view))[2], in_axes=(None, 0)))
+        self.value = jax.jit(jax.vmap(lambda params, view: _value(params, features(view)), in_axes=(None, 0)))
+
+        def privileged(params, own, opp):
+            from . import transformer_v3
+            from .observation import Features
+            a, b = features(own), features(opp)
+            both = Features(jnp.concatenate((a.board, b.board), -1), jnp.concatenate((a.global_state, b.global_state), -1))
+            return transformer_v3.value(params['policy'], params['privileged_critic'], both)
+        self.privileged = jax.jit(jax.vmap(privileged, in_axes=(None, 0, 0)))
         self.root_first = jax.jit(lambda params, view, masks, key, lanes: root_first_actions(
             params, features(view), masks, key, size=size, lanes=lanes), static_argnums=4)
         self.split = jax.jit(jax.vmap(jax.random.split))
+
+    def score(self, scorer, lanes, seat):
+        """Each lane's value from `seat`'s side ([k] seats). A scorer with a 'privileged_critic' (a transformer-v3
+        critic, e.g. Plato's final-critic.npz, with its policy) reads both seats' views of the lane: leak-free only
+        when the lanes run on a sampled world (TurnSearcher(determinize=True)), where the other view is a guess."""
+        if isinstance(scorer, dict) and 'privileged_critic' in scorer:
+            one, two = lanes.views(1), lanes.views(2)
+            first_seat = (np.asarray(seat) == 1)[:, None]
+            return np.asarray(self.privileged(scorer, np.where(first_seat, one, two), np.where(first_seat, two, one)))
+        return np.asarray(self.value(scorer, lanes.views(None if seat is None else seat)))
 
 
 class Planner:
@@ -192,11 +221,12 @@ class Planner:
 
     replies=n > 0 (robust d=1): the K candidate turns are played to END once, then scored by averaging
     the critic over sampled opponent replies (at rollout_temperature), with a budget of n replies spent
-    by sequential halving (K, K/2, ..., 2 survivors; the greedy turn always survives). The final pick
-    needs a mean beating the greedy turn's by `margin`."""
+    by sequential halving (K, K/2, ..., 2 survivors; the greedy turn always survives), or with halving=False
+    spread evenly (n / K replies each, one round). The final pick needs a mean beating the greedy turn's by
+    `margin`."""
 
     def __init__(self, *, size, lanes, depth=0, temperature=1., rollout_temperature=0., max_turn_actions=96,
-                 max_steps=None, root='sequence', margin=0., prior_coef=0., after_end=False, replies=0):
+                 max_steps=None, root='sequence', margin=0., prior_coef=0., after_end=False, replies=0, halving=True):
         _check_options(lanes=lanes, depth=depth, rollout_temperature=rollout_temperature, root=root, replies=replies)
         self.size, self.lanes, self.depth, self.root = size, lanes, depth, root
         self.temperature, self.rollout_temperature = temperature, rollout_temperature
@@ -206,7 +236,8 @@ class Planner:
         self.nets = _Nets(size)
         self.main = Lanes(size, lanes)
         if replies:
-            self.width, self.schedule = halving_schedule(lanes, replies)
+            # halving=False: every candidate gets replies // lanes replies, all in one round (a plain average)
+            self.width, self.schedule = halving_schedule(lanes, replies) if halving else (max(replies, lanes), (lanes,))
             self.reply_lanes = Lanes(size, self.width)
 
     def run(self, lanes, start, keys, me, params, greedy_root, ff, fs, *, depth, after_end, changes=0, done=None):
@@ -234,12 +265,15 @@ class Planner:
             horizon = (depth > 0) & (changes == 2 * depth)
             post_end = (depth == 0) & after_end & (changes == 1)
             root_end = (depth == 0) & (not after_end) & in_root & (fam == END_FAMILY)
-            if scorer is not None:   # a separate value network scores the lanes
-                value = np.asarray(self.nets.value(scorer, view))
+            if scorer is not None:   # a separate value network scores the lanes, from the mover's side
+                value = (self.nets.score(scorer, lanes, mover) if isinstance(scorer, dict) and 'privileged_critic' in scorer
+                         else np.asarray(self.nets.value(scorer, view)))
             own_value = np.where(mover == me, value, -value)
             if after_end:
                 if (post_end & ~done).any():   # not the mover's turn: the searcher's own observation
-                    mine = np.asarray(self.nets.value(scorer if scorer is not None else policy, lanes.views(me)))
+                    mine = (self.nets.score(scorer, lanes, np.full(k, me)) if isinstance(scorer, dict)
+                            and 'privileged_critic' in scorer else
+                            np.asarray(self.nets.value(scorer if scorer is not None else policy, lanes.views(me))))
                     value = np.where(post_end, mine, value)
                 horizon = horizon | post_end
             active = ~done
@@ -340,14 +374,15 @@ class TurnSearcher:
 
     def __init__(self, params, *, size=14, lanes=1, depth=0, temperature=1., rollout_temperature=0.,
                  max_turn_actions=96, fast=True, root='sequence', margin=0., prior_coef=0., after_end=False,
-                 replies=0, determinize=False, parallel=False, workers=None, vmap=False, value_params=None):
+                 replies=0, determinize=False, parallel=False, workers=None, vmap=False, value_params=None,
+                 halving=True):
         if value_params is not None and lanes > 1:
             params = (params, value_params)
         self.params, self.size, self.lanes, self.depth, self.max_turn_actions = params, size, lanes, depth, max_turn_actions
         self._plan = Planner(size=size, lanes=lanes, depth=depth if lanes > 1 else 0, temperature=temperature,
                              rollout_temperature=rollout_temperature, max_turn_actions=max_turn_actions, root=root,
                              margin=margin, prior_coef=prior_coef, after_end=after_end,
-                             replies=replies if lanes > 1 else 0)
+                             replies=replies if lanes > 1 else 0, halving=halving)
         self._true = Lanes(size, 1)
         # determinize=True: plan on a world sampled from the searcher's own view (belief.py), replay until it diverges.
         self.determinize, self.fallbacks = determinize, 0

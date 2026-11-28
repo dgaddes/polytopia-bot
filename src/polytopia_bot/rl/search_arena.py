@@ -5,7 +5,7 @@ search.TurnSearcher (lanes = K), the opponent plays its raw greedy policy
 (a TurnSearcher with one lane, which is exactly network.sample(deterministic=True)),
 or searches too when cfg['opponent_search'] gives its settings.
 cfg['value'] names a checkpoint whose value head scores the lanes instead of the
-candidate's own (TurnSearcher(value_params=...)).
+candidate's own (TurnSearcher(value_params=...)); cfg['herox_value'] a heroX checkpoint whose value token does.
 Every replayed sub-action goes through engine-rs and must be legal.
 Per game we record outcome, search compute time, how often search overrode the
 greedy turn, and the critic's score of the greedy turn (for calibration).
@@ -23,6 +23,30 @@ SUMMON_FAMILY = 2
 UNIT_NAMES = {int(u['id']): u['name'] for u in json.loads(
     (Path(__file__).parents[1] / 'gpu/rules.json').read_text())['units']}
 _W = {}
+
+
+def load_scorer(cfg):
+    """The lane scorer named in cfg, or None (the candidate's own value head).
+
+    cfg['value']: a checkpoint whose (fog-only) value head scores the lanes. cfg['privileged_value']: a transformer-v3
+    critic (e.g. weights/plato/final-critic.npz) reading both seats' views of each lane; needs determinize, so the
+    other view is the sampled world's. cfg['herox_value']: a heroX checkpoint whose value token scores (search._value).
+    """
+    from .distributed import checkpoint_template
+    from .runner import load_checkpoint
+    value = load_checkpoint(cfg['value'], checkpoint_template(cfg['value'])) if cfg.get('value') else None
+    if cfg.get('privileged_value'):
+        if not cfg.get('determinize'):
+            raise ValueError('privileged_value needs determinize=True, or the critic reads the true hidden state')
+        from .distributed import _critic_template, network_spec
+        crit = Path(cfg['privileged_value'])
+        policy = crit.with_name(crit.name.replace('-critic', ''))
+        value = dict(policy=load_checkpoint(policy, checkpoint_template(str(policy))),
+                     privileged_critic=load_checkpoint(crit, _critic_template(**network_spec(policy))))
+    if cfg.get('herox_value'):
+        from . import herox
+        value = herox.load(cfg['herox_value'])[0]
+    return value
 
 
 def _init(cfg, cores):
@@ -45,8 +69,7 @@ def _setup(cfg, core):
     SIZE = cfg.get('size', 14)
     cand = load_checkpoint(cfg['candidate'], checkpoint_template(cfg['candidate']))
     opp = load_checkpoint(cfg['opponent'], checkpoint_template(cfg['opponent']))
-    # cfg['value']: a second checkpoint whose (fog-only) value head scores the candidate's lanes
-    value = load_checkpoint(cfg['value'], checkpoint_template(cfg['value'])) if cfg.get('value') else None
+    value = load_scorer(cfg)
     if cfg.get('map_mix'):   # map variants: the board for each seed comes from maps.stream (classic = identical)
         from polytopia_bot.maps.stream import MapSource
         source = MapSource(cfg['map_mix'], SIZE)
@@ -70,7 +93,7 @@ def _setup(cfg, core):
                             margin=cfg.get('margin', 0.), prior_coef=cfg.get('prior_coef', 0.),
                             after_end=cfg.get('after_end', False), replies=cfg.get('replies', 0),
                             determinize=cfg.get('determinize', False), parallel=cfg.get('parallel', False),
-                            workers=cfg.get('workers'), value_params=value)
+                            workers=cfg.get('workers'), value_params=value, halving=cfg.get('halving', True))
     searcher.compile(state, jax.random.key(0))
     # cfg['opponent_search']: TurnSearcher settings for a searching opponent (search vs search); its lanes are scored
     # by cfg['opponent_value']'s value head if given, else its own. Default: the raw greedy opponent.
