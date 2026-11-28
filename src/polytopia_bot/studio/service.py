@@ -126,14 +126,15 @@ class Conflict(ValueError):
     pass
 
 
-# Leak-free robust turn search (docs/test-time-search-c3-2026-10-19.md): K=16 candidate turns, each scored over
-# 64 sampled opponent replies with sequential halving, planned on worlds sampled from the bot's own view.
-SEARCH = dict(lanes=16, depth=1, rollout_temperature=1., replies=64, determinize=True, parallel=True)
+# Leak-free averaged turn search (docs/herox.md): K=16 candidate turns, each scored as the mean over 4 sampled
+# opponent replies (64 in all, no halving), planned on worlds sampled from the bot's own view. With Plato and its
+# privileged critic as the scorer this was +137 [+98, +179] Elo over raw Plato on 100 fresh maps.
+SEARCH = dict(lanes=16, depth=1, rollout_temperature=1., replies=64, determinize=True, parallel=True, halving=False)
 
 
 class Studio:
     def __init__(self, storage, checkpoint, *, name='Bardur · Champion', short='Champion',
-                 training='Self-play PPO from random weights', max_games=8, search_workers=None, opponents=None):
+                 training='Self-play PPO from random weights', max_games=8, search_workers=None, opponents=None, search_scorer=None):
         self.storage = Path(storage).resolve()
         self.storage.mkdir(parents=True, exist_ok=True)
         (self.storage/'replays').mkdir(exist_ok=True)
@@ -161,9 +162,13 @@ class Studio:
         self.featured = None  # replay id the interface opens by default
         self.ready = False
         # search_workers=None: no search mode; otherwise the opponent can switch to TurnSearcher per game.
+        # search_scorer: search_arena.load_scorer config ({'privileged_value': path} or {'herox_value': path}) for a
+        # policy without a value head (Plato); None scores lanes with the checkpoint's own value head.
         self.search_workers, self.searcher, self.search_ready = search_workers, None, False
+        self.search_scorer = {k: str(Path(v).resolve()) for k, v in (search_scorer or {}).items()}
         if search_workers is not None:
-            self.bot['search'] = {**{k:v for k,v in SEARCH.items() if k!='parallel'},'workers':search_workers}
+            self.bot['search'] = {**{k:v for k,v in SEARCH.items() if k!='parallel'},'workers':search_workers,
+                                  'scorer':{k:Path(v).name for k,v in self.search_scorer.items()} or 'own value head'}
         for path in (self.storage/'replays').glob('*.json.gz'):
             try:
                 with gzip.open(path,'rt') as f: replay=json.load(f)
@@ -215,9 +220,11 @@ class Studio:
         from polytopia_bot.rl.distributed import checkpoint_template
         from polytopia_bot.rl.runner import load_checkpoint
         from polytopia_bot.rl.search import TurnSearcher
+        from polytopia_bot.rl.search_arena import load_scorer
         start=time.monotonic()
         params=load_checkpoint(self.checkpoint,checkpoint_template(self.checkpoint))   # its own architecture/obs version
-        searcher=TurnSearcher(params,size=14,workers=self.search_workers or None,**SEARCH)
+        value=load_scorer({**self.search_scorer,'determinize':SEARCH['determinize']}) if self.search_scorer else None
+        searcher=TurnSearcher(params,size=14,workers=self.search_workers or None,value_params=value,**SEARCH)
         env=RustEnvironment(14);env.reset(seed=1810000001,settings={})
         searcher.compile(env.state,jax.random.key(0))
         env.close()

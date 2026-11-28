@@ -365,4 +365,8 @@ Stage A scorer): 2.1 s per searched turn vs 1.4 s for plain d=1.
 .venv/bin/python experiments/herox_plans.py label --data runs/herox/plans1000.npz
 .venv/bin/python experiments/herox_plans.py train --init runs/herox/stageA.npz --data runs/herox/plans1000.npz \
     --steps 3000 --lr 1e-3 --out runs/herox/stageB.npz
+
+# play against Plato + averaged search in studio (16 candidates x 4 replies, scored by weights/plato/final-critic.npz;
+# about 0.5-5 s per searched turn on 12 cores). --search-scorer runs/herox/scorer-u2.npz uses the 2-block scorer.
+.venv/bin/python -m polytopia_bot.studio.server --search
 ```

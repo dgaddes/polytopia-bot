@@ -25,6 +25,30 @@ UNIT_NAMES = {int(u['id']): u['name'] for u in json.loads(
 _W = {}
 
 
+def load_scorer(cfg):
+    """The lane scorer named in cfg, or None (the candidate's own value head).
+
+    cfg['value']: a checkpoint whose (fog-only) value head scores the lanes. cfg['privileged_value']: a transformer-v3
+    critic (e.g. weights/plato/final-critic.npz) reading both seats' views of each lane; needs determinize, so the
+    other view is the sampled world's. cfg['herox_value']: a heroX checkpoint whose value token scores (search._value).
+    """
+    from .distributed import checkpoint_template
+    from .runner import load_checkpoint
+    value = load_checkpoint(cfg['value'], checkpoint_template(cfg['value'])) if cfg.get('value') else None
+    if cfg.get('privileged_value'):
+        if not cfg.get('determinize'):
+            raise ValueError('privileged_value needs determinize=True, or the critic reads the true hidden state')
+        from .distributed import _critic_template, network_spec
+        crit = Path(cfg['privileged_value'])
+        policy = crit.with_name(crit.name.replace('-critic', ''))
+        value = dict(policy=load_checkpoint(policy, checkpoint_template(str(policy))),
+                     privileged_critic=load_checkpoint(crit, _critic_template(**network_spec(policy))))
+    if cfg.get('herox_value'):
+        from . import herox
+        value = herox.load(cfg['herox_value'])[0]
+    return value
+
+
 def _init(cfg, cores):
     # An initializer that raises makes Pool respawn the worker, which then blocks forever on the empty core
     # queue (the c3-v1 sweep hung that way). Keep the error and raise it from the first game instead.
@@ -45,20 +69,7 @@ def _setup(cfg, core):
     SIZE = cfg.get('size', 14)
     cand = load_checkpoint(cfg['candidate'], checkpoint_template(cfg['candidate']))
     opp = load_checkpoint(cfg['opponent'], checkpoint_template(cfg['opponent']))
-    # cfg['value']: a second checkpoint whose (fog-only) value head scores the candidate's lanes
-    value = load_checkpoint(cfg['value'], checkpoint_template(cfg['value'])) if cfg.get('value') else None
-    if cfg.get('privileged_value'):   # a transformer-v3 critic (both views of each lane): needs determinize
-        if not cfg.get('determinize'):
-            raise ValueError('privileged_value needs determinize=True, or the critic reads the true hidden state')
-        from .distributed import _critic_template, network_spec
-        crit = Path(cfg['privileged_value'])
-        value = dict(policy=load_checkpoint(crit.with_name(crit.name.replace('-critic', '')),
-                                            checkpoint_template(str(crit.with_name(crit.name.replace('-critic', ''))))),
-                     privileged_critic=load_checkpoint(crit, _critic_template(**network_spec(
-                         crit.with_name(crit.name.replace('-critic', ''))))))
-    if cfg.get('herox_value'):   # a heroX checkpoint: its value token scores the lanes (search._value)
-        from . import herox
-        value = herox.load(cfg['herox_value'])[0]
+    value = load_scorer(cfg)
     if cfg.get('map_mix'):   # map variants: the board for each seed comes from maps.stream (classic = identical)
         from polytopia_bot.maps.stream import MapSource
         source = MapSource(cfg['map_mix'], SIZE)

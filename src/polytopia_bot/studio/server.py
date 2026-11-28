@@ -139,12 +139,12 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--port',type=int,default=8765)
     p.add_argument('--storage',type=Path,default=ROOT/'artifacts/studio')
-    p.add_argument('--checkpoint',type=Path,default=ROOT/'weights/champion/final.npz')
+    p.add_argument('--checkpoint',type=Path,default=ROOT/'weights/plato/final.npz')
     p.add_argument('--import-trace',type=Path)
     p.add_argument('--web',type=Path,default=ROOT/'web/dist',help='Built React interface; falls back to the legacy page')
-    p.add_argument('--name',default='Bardur · Champion',help='Bot display name')
-    p.add_argument('--short',default='Champion',help='Short bot name for game titles')
-    p.add_argument('--training',default='Self-play PPO from random weights',help='One-line training provenance shown in match details')
+    p.add_argument('--name',default='Bardur · Plato',help='Bot display name')
+    p.add_argument('--short',default='Plato',help='Short bot name for game titles')
+    p.add_argument('--training',default='Self-play PPO from random weights (transformer, 3.2M parameters)',help='One-line training provenance shown in match details')
     p.add_argument('--no-warmup',action='store_true',
                    help='Replay browsing only: skip compiling the engine and policy at startup')
     p.add_argument('--featured',help='Replay id to open by default and list first')
@@ -152,6 +152,9 @@ def main():
                    help='Offer leak-free robust turn search as a per-game opponent mode (switchable mid-game)')
     p.add_argument('--search-workers',type=int,default=max(1,(os.cpu_count() or 2)-2),
                    help='Threads for parallel search lanes (default: all cores but two)')
+    p.add_argument('--search-scorer',default='auto',
+                   help="Lane scorer for --search: a privileged critic (*-critic.npz), a heroX checkpoint, 'own' (the "
+                        "checkpoint's value head), or 'auto' (the checkpoint's sibling -critic.npz if there is one)")
     p.add_argument('--opponent',action='append',default=[],metavar='NAME=PATH',
                    help='Named rival checkpoint a watch game can seat against the bot (raw policy); repeatable')
     args=p.parse_args()
@@ -159,8 +162,15 @@ def main():
     for spec in args.opponent:
         if '=' not in spec: raise SystemExit(f'--opponent {spec}: expected NAME=PATH')
         label,path=spec.split('=',1); opponents[label]=Path(path)
+    scorer=args.search_scorer
+    if scorer=='auto':
+        critic=args.checkpoint.with_name(args.checkpoint.stem+'-critic.npz')
+        scorer=str(critic) if critic.is_file() else 'own'
+    search_scorer=(None if scorer=='own' else {'privileged_value':scorer} if scorer.endswith('-critic.npz')
+                   else {'herox_value':scorer})
     studio=Studio(args.storage,args.checkpoint,name=args.name,short=args.short,training=args.training,
-                  search_workers=args.search_workers if args.search else None,opponents=opponents)
+                  search_workers=args.search_workers if args.search else None,opponents=opponents,
+                  search_scorer=search_scorer)
     if args.featured:
         if args.featured not in studio.replays: raise SystemExit(f'--featured {args.featured}: no such replay')
         studio.featured=args.featured
