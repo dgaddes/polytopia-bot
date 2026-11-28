@@ -330,6 +330,15 @@ Stage A scorer): 2.1 s per searched turn vs 1.4 s for plain d=1.
   **+137 [+98, +179]** Elo vs raw Plato, 13.4 s per searched turn, overrides 78%. The best result so far, and on
   fresh maps. Not paired with any other arm (different maps); against the 2-block scorer's +58 [+26, +94] on its own
   fresh maps the gap is about +79, roughly ±55, so averaging very likely helps, consistent with the offline test.
+- **2-block scorer + 4 averaged replies**, same fresh maps (stopped at 52 games: the paired gap to the critic was
+  near zero and 200 games would only resolve about ±50 Elo): 0.712, **+157 [+89, +243]** vs raw Plato. Paired vs
+  the critic run on the same 52 games: 0.712 vs 0.721, −0.01 [−0.15, +0.14] in score; 15 games differed. With
+  averaging, the trained scorer and Plato's critic score alike.
+- **8 candidates × 8 replies** (2-block scorer, `--lanes 8 --replies 64 --no-halving`, same 64 replies per turn),
+  same fresh maps (stopped at 140 games): 0.608, about **+76** vs raw Plato, 7–8 s per searched turn. Paired vs the
+  critic's 16 × 4 on the same 139 games: −0.094 [−0.162, −0.021] in score (about −65 Elo, significant); vs the
+  2-block 16 × 4 on its 52 games: −0.048 [−0.147, +0.049]. At a fixed budget, 16 candidates × 4 replies beats 8 × 8:
+  candidate breadth matters, and 4 replies already removes most of the score noise.
 
 ## Not built yet
 
