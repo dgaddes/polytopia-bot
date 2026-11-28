@@ -148,6 +148,16 @@
   color: #000;
   font-weight: 600;
 }
+.opponent-mode select {
+  margin-left: 6px;
+  padding: 5px 8px;
+  border: 1px solid #fff3;
+  border-radius: 999px;
+  background: #0006;
+  color: #fffc;
+  font: inherit;
+  cursor: pointer;
+}
 @media (max-width: 760px) {
   .opponent-mode {
     top: auto;

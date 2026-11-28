@@ -26,8 +26,9 @@ interface Job<T> {
 export async function waitJob<T>(started: Job<T> | T): Promise<T> {
   const id = (started as Job<T>).job_id;
   if (!id) return started as T;
-  for (;;) {
-    await new Promise((r) => setTimeout(r, 200));
+  // Most jobs (a move, one bot sub-action) finish in tens of milliseconds: poll fast first, then back off.
+  for (let delay = 10; ; delay = Math.min(200, delay * 2)) {
+    await new Promise((r) => setTimeout(r, delay));
     const job = await api<Job<T>>("/api/jobs/" + id);
     if (job.status === "done") return job.result as T;
     if (job.status === "error") throw Error(job.error);

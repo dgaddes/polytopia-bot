@@ -46,6 +46,8 @@ export class GameController {
   busy = false;
   animating = false;
   speed = 1;
+  // Animation speed of the bot's own moves in a game you play (replays and watch games use `speed`).
+  botSpeed = Number(storage.get("bardur-bot-speed")) || 2;
   perspective = "actor";
   animationEnabled = storage.get("bardur-animations") !== "off";
   // Opponent mode for new games; the live game's own setting is data.search.
@@ -181,7 +183,11 @@ export class GameController {
       board.update(data.observation, this.selected, targets, data.event, {
         scene: `${this.current?.kind}/${this.current?.id}/${data.perspective}/${data.perspective === "all" ? "" : data.observation.player}`,
         animate: this.animationEnabled && options.animate !== false,
-        speed: ["replay", "watch"].includes(data.mode) ? this.speed : 1,
+        speed: ["replay", "watch"].includes(data.mode)
+          ? this.speed
+          : data.event && data.event.player !== data.seat
+            ? this.botSpeed
+            : 1,
         layer: this.selected === null ? null : this.layer,
         home: ["play", "agent"].includes(data.mode) ? (data.seat ?? 1) : 1,
         territory: ownerCity
@@ -398,15 +404,25 @@ export class GameController {
     this.emit();
     const id = this.current.id;
     try {
+      let first = true;
       while (
         this.current?.id === id &&
         !this.data!.terminated &&
         !this.data!.truncated &&
         this.data!.current_player !== this.data!.seat
       ) {
+        // The first step of a searched turn plans the whole turn (a few seconds); later steps replay it.
+        if (first && this.data!.search) {
+          this.statusOverride = "Bot is planning its turn…";
+          this.emit();
+        }
         await job(`/api/games/${id}/advance`, { count: 1 });
+        if (first) {
+          first = false;
+          this.statusOverride = null;
+        }
         await this.load();
-        await new Promise((r) => setTimeout(r, 130));
+        await new Promise((r) => setTimeout(r, 130 / this.botSpeed));
       }
     } catch (e) {
       this.toast((e as Error).message);
@@ -552,6 +568,12 @@ export class GameController {
       }
     })();
   };
+
+  setBotSpeed(speed: number) {
+    this.botSpeed = speed;
+    storage.set("bardur-bot-speed", String(speed));
+    this.emit();
+  }
 
   setSpeed(speed: number) {
     this.speed = speed;

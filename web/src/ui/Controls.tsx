@@ -63,7 +63,7 @@ export function OpponentMode() {
     {
       search: true,
       label: "Search",
-      hint: "Leak-free turn search: 16 candidate turns × 64 sampled replies, from the bot's own view (a few seconds per turn)",
+      hint: "Leak-free turn search over sampled replies, from the bot's own view (a few seconds per turn)",
     },
   ];
   return (
@@ -81,6 +81,21 @@ export function OpponentMode() {
           {m.label}
         </button>
       ))}
+      {d.mode === "play" && (
+        <select
+          id="bot-speed"
+          aria-label="Bot move speed"
+          title="How fast the bot's moves play out"
+          value={game.botSpeed}
+          onChange={(e) => game.setBotSpeed(Number(e.target.value))}
+        >
+          {[1, 2, 4].map((s) => (
+            <option key={s} value={s}>
+              {s}×
+            </option>
+          ))}
+        </select>
+      )}
     </div>
   );
 }
