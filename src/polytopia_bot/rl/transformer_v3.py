@@ -37,7 +37,7 @@ import jax.numpy as jnp
 
 from .network import PRECISION, TRUNK_DTYPE, layer_norm
 from .observation import fit_board, fit_global
-from .transformer import HEADS, REMATERIALIZE, _checkpointed, block, linear, relative_attention_bias
+from .transformer import HEADS, REMATERIALIZE, _checkpointed, block, linear
 
 ARCHITECTURE_PATTERN = re.compile(r'transformer-v3(?P<patch>-p2)?(?:(?P<conv>-k3)|-h(?P<cnn>[1-9]))?(?:-c(?P<critic>\d))?')
 DEFAULT_CRITIC_BLOCKS = 1
@@ -59,9 +59,47 @@ def is_v3(architecture: str) -> bool:
 
 
 def _grid(size: int, patch: int) -> int:
-    if size % patch:
-        raise ValueError(f'board size {size} is not divisible by patch {patch}')
-    return size // patch
+    """Patch grid side. A board whose side is not a multiple of the patch is padded up with off-board tiles
+    (_padded); the bias tables are indexed by clamped offsets (patch_bias), so one network runs on every size."""
+    return -(-size // patch)
+
+
+def _padded(size: int, patch: int) -> int:
+    return _grid(size, patch) * patch
+
+
+def patch_bias(table: jax.Array, grid: int) -> jax.Array:
+    """[heads, grid^2, grid^2] relative bias between patches from a [heads, 2r+1, 2r+1] table. Offsets beyond the
+    table's range r use its outermost entry, so a table trained on one board serves any other; when r = grid - 1 (the
+    board it was made for) no offset is clamped and this is transformer.relative_attention_bias exactly."""
+    r = (table.shape[1] - 1) // 2
+    if table.shape[1] != 2 * r + 1 or table.shape[2] != table.shape[1]:
+        raise ValueError(f'relative-position table must be [heads, 2r+1, 2r+1], got {table.shape}')
+    tiles = jnp.arange(grid * grid)
+    row, col = tiles // grid, tiles % grid
+    dy = jnp.clip(row[:, None] - row[None, :], -r, r) + r
+    dx = jnp.clip(col[:, None] - col[None, :], -r, r) + r
+    return table[:, dy, dx]
+
+
+def _bias(table: jax.Array, grid: int) -> jax.Array:
+    """patch_bias plus a zero row and column for the global token."""
+    return jnp.pad(patch_bias(table, grid), ((0, 0), (0, 1), (0, 1)))
+
+
+def crop_tiles(tiles: jax.Array, size: int, padded: int) -> jax.Array:
+    """[padded^2, c] row-major tiles of the padded board -> [size^2, c] of the real board."""
+    if padded == size:
+        return tiles
+    return tiles.reshape(padded, padded, -1)[:size, :size].reshape(size * size, -1)
+
+
+def untokenize(out: jax.Array, unpatch: dict | None, size: int, patch: int) -> jax.Array:
+    """Patch outputs [grid^2, W] -> per-tile outputs [size^2, W] of the real board (before the tile skip)."""
+    if unpatch is None:
+        return crop_tiles(out, size, _padded(size, patch))
+    padded = _padded(size, patch)
+    return crop_tiles(_from_patches(linear(out, unpatch), padded, patch), size, padded)
 
 
 def _block_params(dense, width: int, grid: int) -> dict:
@@ -179,25 +217,39 @@ def _activate(x: jax.Array) -> jax.Array:
 
 
 def _stem(stem: dict, merge: dict | None, board: jax.Array, size: int, patch: int, conv_blocks: tuple = ()) -> tuple:
-    """Feature planes [size, size, C] -> (tokens [grid^2, W], tile embedding [size^2, W]). conv_blocks: the hybrid's
-    residual blocks (normalized-v2's, network.trunk) after a 3x3 stem."""
+    """Feature planes [size, size, C] -> (tokens [grid^2, W], tile embedding [size^2, W] of the real board).
+    conv_blocks: the hybrid's residual blocks (normalized-v2's, network.trunk) after a 3x3 stem.
+
+    A side that is not a multiple of the patch is padded with off-board tiles: zero planes in, and in the
+    convolutional stem the padded tiles are re-zeroed after every layer, so each real tile computes exactly what the
+    unpadded board's SAME convolutions give (zero padding). Only the patch merge sees them, as zeros."""
+    padded = _padded(size, patch)
+    extra = padded - size
+    if extra:
+        board = jnp.pad(board, ((0, extra), (0, extra), (0, 0)))
+    on_board = None
+    if extra:
+        on_board = (jnp.arange(padded)[:, None] < size) & (jnp.arange(padded)[None, :] < size)
+        on_board = on_board[..., None].astype(jnp.float32)
+    keep = (lambda x: x * on_board) if extra else (lambda x: x)
     if stem['w'].ndim == 4:
         # '-k3' / '-h<n>': a 3x3 convolution of the planes (V2's / the hero CNN's stem), normalized and activated
-        x = _activate(_conv(board, stem['w']) + stem['b'])
+        x = keep(_activate(_conv(board, stem['w']) + stem['b']))
         for first, second in conv_blocks:
-            x = _activate(x + _conv(_activate(_conv(x, first)), second))
-        tiles = x.reshape(size * size, -1)
+            x = keep(_activate(x + _conv(keep(_activate(_conv(x, first))), second)))
+        tiles = x.reshape(padded * padded, -1)
     else:
-        tiles = linear(board.reshape(size * size, -1), stem)
+        tiles = keep(linear(board, stem)).reshape(padded * padded, -1)
+    real = crop_tiles(tiles, size, padded)
     if patch == 1:
-        return tiles, tiles
-    return linear(_to_patches(tiles, size, patch), merge), tiles
+        return real, real
+    return linear(_to_patches(tiles, padded, patch), merge), real
 
 
 def _run_blocks(x: jax.Array, blocks: tuple, grid: int) -> jax.Array:
     step = _checkpointed(block) if REMATERIALIZE else block
     for weights in blocks:
-        x = step(x, weights, relative_attention_bias(weights['relative_bias'], grid, grid))
+        x = step(x, weights, _bias(weights['relative_bias'], grid))
     return x
 
 
@@ -214,10 +266,9 @@ def encode(params: dict, board: jax.Array, global_state: jax.Array) -> tuple:
     x = _run_blocks(jnp.concatenate((tokens, context[None]), axis=0), params['transformer'], grid)
     n = params['v3_final_norm']
     out = layer_norm(x) * n['scale'] + n['bias']
-    if patch == 1:
-        tiles = out[:-1]
-    else:
-        tiles = _from_patches(linear(out[:-1], params['v3_unpatch']), size, patch) + tile_embedding
+    tiles = untokenize(out[:-1], params.get('v3_unpatch'), size, patch)
+    if patch > 1:
+        tiles = tiles + tile_embedding
     return x, jax.nn.silu(tiles), out[-1]
 
 

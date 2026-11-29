@@ -141,9 +141,7 @@ def attention_bias(table: jax.Array, grid: int) -> jax.Array:
     n = grid * grid
     public = n + 1
     total = public + READOUT_TOKENS
-    tiles = jnp.arange(n)
-    row, col = tiles // grid, tiles % grid
-    rel = table[:, row[:, None] - row[None, :] + grid - 1, col[:, None] - col[None, :] + grid - 1]
+    rel = transformer_v3.patch_bias(table, grid)
     bias = jnp.pad(rel, ((0, 0), (0, total - n), (0, total - n)))
     blocked = (jnp.arange(total)[:, None] < public) & (jnp.arange(total)[None, :] >= public)
     return jnp.where(blocked[None], MASKED, bias)
@@ -173,10 +171,9 @@ def encode(params: dict, board: jax.Array, global_state: jax.Array, plan) -> dic
     n = policy['v3_final_norm']
     out = layer_norm(x) * n['scale'] + n['bias']
     patches = grid * grid
-    if patch == 1:
-        tiles = out[:patches]
-    else:
-        tiles = transformer_v3._from_patches(linear(out[:patches], policy['v3_unpatch']), size, patch) + tile_embedding
+    tiles = transformer_v3.untokenize(out[:patches], policy.get('v3_unpatch'), size, patch)
+    if patch > 1:
+        tiles = tiles + tile_embedding
     return dict(tokens=x[:patches + 1], tiles=jax.nn.silu(tiles), g=out[patches], plan=out[patches + 1],
                 value=out[patches + 2], e=e, z=plan)
 

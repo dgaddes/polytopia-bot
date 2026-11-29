@@ -191,3 +191,38 @@ def test_hybrid_policy_trains_the_conv_torso(shapes):
     grads = jax.grad(lambda p: network.trunk(p, own)[1].sum())(params)
     for kernel in jax.tree_util.tree_leaves(grads['v3_conv_blocks']):
         assert float(jnp.abs(kernel).max()) > 0.
+
+
+def test_patch_bias_matches_relative_bias_on_its_board_and_clamps_beyond():
+    from polytopia_bot.rl.transformer import relative_attention_bias
+    table = jax.random.normal(jax.random.key(0), (4, 13, 13))   # made for a 7 x 7 patch grid (14 x 14, patch 2)
+    np.testing.assert_array_equal(transformer_v3._bias(table, 7), relative_attention_bias(table, 7, 7))
+    # a 9 x 9 grid (18 x 18): offsets past +-6 take the outermost entry, i.e. the edge-padded table's bias
+    edge = jnp.pad(table, ((0, 0), (2, 2), (2, 2)), mode='edge')
+    np.testing.assert_array_equal(transformer_v3._bias(table, 9), relative_attention_bias(edge, 9, 9))
+    # a 6 x 6 grid (11 or 12): the table's centre
+    np.testing.assert_array_equal(transformer_v3._bias(table, 6), relative_attention_bias(table[:, 1:-1, 1:-1], 6, 6))
+
+
+@pytest.mark.parametrize('architecture', ('transformer-v3-p2', 'transformer-v3-p2-k3', 'transformer-v3-p2-h2'))
+@pytest.mark.parametrize('size', (11, 12, 18))
+def test_one_network_runs_on_every_board_size(architecture, size, shapes):
+    params = jax.tree.map(lambda a: a + .05, _template_params(**_spec(architecture)))   # made for 14 x 14
+    board = jax.random.bernoulli(jax.random.key(size), .2, (size, size, shapes[0])).astype(jnp.float32)
+    tokens, tiles, g = transformer_v3.encode(params, board, jax.random.normal(jax.random.key(1), (shapes[1],)))
+    grid = -(-size // 2)
+    assert tokens.shape == (grid * grid + 1, 32) and tiles.shape == (size * size, 32) and g.shape == (32,)
+    assert bool(jnp.isfinite(tiles).all())
+
+
+@pytest.mark.parametrize('architecture', ('transformer-v3-p2', 'transformer-v3-p2-k3', 'transformer-v3-p2-h2'))
+def test_odd_board_padding_leaves_the_stem_exact(architecture, shapes):
+    """On an odd board the off-board padding is invisible to every real tile's stem output: it equals the stem run
+    without patching (patch 1 needs no padding), where SAME convolutions zero-pad the border."""
+    params = jax.tree.map(lambda a: a + .05, _template_params(**_spec(architecture)))
+    board = jax.random.bernoulli(jax.random.key(3), .3, (11, 11, shapes[0])).astype(jnp.float32)
+    _, padded = transformer_v3._stem(params['v3_stem'], params['v3_patch'], board, 11, 2,
+                                     params.get('v3_conv_blocks', ()))
+    _, plain = transformer_v3._stem(params['v3_stem'], None, board, 11, 1, params.get('v3_conv_blocks', ()))
+    # the hybrid's residual convolutions run in TRUNK_DTYPE, whose rounding differs between array shapes (~1e-5)
+    np.testing.assert_allclose(padded, plain, rtol=1e-5, atol=1e-4)
