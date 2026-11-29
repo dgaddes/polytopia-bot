@@ -43,14 +43,14 @@ def verify(checkpoint, decisions=8, seed=500000):
                 seed=seed)
 
 
-def map_table(path, lo, hi):
+def map_table(path, lo, hi, mix='classic', size=14, players=2):
     import numpy as np
     from polytopia_bot.maps.stream import MapSource
     if lo < 0 or hi <= lo or hi > 2**31 - 1:
         raise ValueError('map seeds must be a nonempty nonnegative int32 interval')
-    source = MapSource('classic', 14, players=2)
+    source = MapSource(mix, size, players=players)
     arrays = dict(kind=np.zeros(hi - lo, np.int8),
-                  **{k: np.empty((hi - lo, 2 if k == 'capitals' else 196), np.int16)
+                  **{k: np.empty((hi - lo, players if k == 'capitals' else size * size), np.int16)
                      for k in ('terrain', 'structure', 'resource', 'capitals')})
     for i, seed in enumerate(range(lo, hi)):
         kind, layout = source.layout(seed)
@@ -62,7 +62,9 @@ def map_table(path, lo, hi):
         raise ValueError('map-table output must end in .npz')
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, lo=np.int64(lo), hi=np.int64(hi), types=np.array(source.types), **arrays)
-    return dict(path=str(path), seeds=hi - lo, lo=lo, hi=hi)
+    counts = np.bincount(arrays['kind'], minlength=len(source.types))
+    return dict(path=str(path), seeds=hi - lo, lo=lo, hi=hi, mix=mix, size=size, players=players,
+                types={t: int(c) for t, c in zip(source.types, counts) if c})
 
 
 def main():
@@ -82,8 +84,12 @@ def main():
     arena.add_argument('--no-peace', action='store_true')
     arena.add_argument('--max-ticks', type=int, default=10000)
     arena.add_argument('--output', type=Path)
-    maps = sub.add_parser('maps', help='generate the deterministic classic 14x14 training map table locally')
-    maps.add_argument('--output', default='runs/maps/table-classic-14-2p-200000-300000.npz')
+    maps = sub.add_parser('maps', help='generate a deterministic training map table locally (default: classic 14x14)')
+    maps.add_argument('--output', help='default: runs/maps/table-<mix>-<size>-<players>p-<lo>-<hi>.npz, the name the '
+                      'trainer looks up (vector_actor.MapTable.find)')
+    maps.add_argument('--mix', default='classic', help='a maps.stream mix (e.g. proposed-v1) or one map type')
+    maps.add_argument('--size', type=int, default=14)
+    maps.add_argument('--players', type=int, default=2)
     maps.add_argument('--lo', type=int, default=200000)
     maps.add_argument('--hi', type=int, default=300000)
     args = parser.parse_args()
@@ -92,7 +98,8 @@ def main():
             parser.error('--decisions must be positive')
         result = verify(args.checkpoint, args.decisions, args.seed)
     elif args.command == 'maps':
-        result = map_table(args.output, args.lo, args.hi)
+        output = args.output or f'runs/maps/table-{args.mix}-{args.size}-{args.players}p-{args.lo}-{args.hi}.npz'
+        result = map_table(output, args.lo, args.hi, args.mix, args.size, args.players)
     else:
         from experiments.claude_v3.gpu_arena import run
         if args.maps < 1 or args.max_ticks < 1:

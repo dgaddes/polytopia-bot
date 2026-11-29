@@ -277,7 +277,7 @@ def compare_exports(k, ref, cand, context):
 
 def play(size=SIZE, games=GAMES, ticks=TICKS, seed=0, players=2, end_boost=0.12, resign_every=97, export_every=50,
          device=-1, cpu_vs_cuda=False, no_resign=True, no_peace=False, max_turns=None, bench=False, verbose=False,
-         policy=None, policy_temp=1.0, epsilon=0.05, profile=False):
+         policy=None, policy_temp=1.0, epsilon=0.05, profile=False, mix=None):
     """Lockstep play; raises Divergence with the first differing value. Returns the RESULT stats. policy: a checkpoint
     path (PolicySampler) whose actions replace the uniform-random ones except for an epsilon share of the games."""
     from polytopia_bot.rl.actions import offsets
@@ -299,7 +299,17 @@ def play(size=SIZE, games=GAMES, ticks=TICKS, seed=0, players=2, end_boost=0.12,
         layout_batch = ref.batch
     base = 1_000_000 * (seed + 1)
     seeds = np.arange(games, dtype=np.int32) + base
-    layouts = layouts_from_rust(layout_batch, seeds)
+    if mix:   # map variants (maps.stream mixes or one type): layouts from maps.variants instead of the engine's classic
+        from polytopia_bot.maps.stream import MapSource
+        source = MapSource(mix, size, players=players)
+
+        def layouts_of(batch_seeds):
+            rows = [source.layout(int(x))[1] for x in batch_seeds]
+            return tuple(np.ascontiguousarray(np.stack([np.asarray(getattr(r, key), np.int32) for r in rows]))
+                         for key in ("terrain", "structure", "resource", "capitals"))
+    else:
+        layouts_of = lambda batch_seeds: layouts_from_rust(layout_batch, batch_seeds)
+    layouts = layouts_of(seeds)
     ref.reset(seeds, layouts)
     cand.reset(seeds, layouts)
     sampler = None
@@ -335,7 +345,7 @@ def play(size=SIZE, games=GAMES, ticks=TICKS, seed=0, players=2, end_boost=0.12,
         if resign_game is not None and f[resign_game] == RESIGN:
             stats["resigns"] += 1
         reset_seeds = np.arange(games, dtype=np.int32) + next_seed
-        reset_layouts = layouts_from_rust(layout_batch, reset_seeds)
+        reset_layouts = layouts_of(reset_seeds)
         t1 = time.perf_counter()
         out_ref = ref.tick(f, s, t, reset_seeds, reset_layouts)
         t2 = time.perf_counter()
@@ -414,6 +424,7 @@ def main(argv=None):
     ap.add_argument("--epsilon", type=float, default=0.05, help="per game, the probability of a uniform-random legal action instead of the policy's")
     ap.add_argument("--profile", action="store_true", help="print the C engines' phase profile (POLYTOPIA_PC_PROFILE=1 builds)")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--mix", default=None, help="map mix or type (maps.stream), e.g. waterworld or proposed-v1; default classic")
     args = ap.parse_args(argv)
     pin = os.environ.get("PIN_CORE")
     if pin and hasattr(os, "sched_setaffinity"):
@@ -422,7 +433,7 @@ def main(argv=None):
         out = play(args.size, args.games, args.ticks, args.seed, args.players, args.end_boost, args.resign_every,
                    args.export_every, args.device, args.cpu_vs_cuda, bool(args.no_resign), bool(args.no_peace),
                    args.max_turns, args.bench, verbose=not args.quiet, policy=args.policy or None,
-                   policy_temp=args.policy_temp, epsilon=args.epsilon, profile=args.profile)
+                   policy_temp=args.policy_temp, epsilon=args.epsilon, profile=args.profile, mix=args.mix)
         out.update(seed=args.seed, end_boost=args.end_boost, resign_every=args.resign_every, export_every=args.export_every,
                    bench=args.bench)
         print("RESULT ok " + " ".join(f"{k}={v}" for k, v in out.items()), flush=True)
