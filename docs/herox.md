@@ -339,6 +339,11 @@ Stage A scorer): 2.1 s per searched turn vs 1.4 s for plain d=1.
   critic's 16 × 4 on the same 139 games: −0.094 [−0.162, −0.021] in score (about −65 Elo, significant); vs the
   2-block 16 × 4 on its 52 games: −0.048 [−0.147, +0.049]. At a fixed budget, 16 candidates × 4 replies beats 8 × 8:
   candidate breadth matters, and 4 replies already removes most of the score noise.
+- **Plato's critic, 16 candidates × 8 replies** (`--replies 128 --no-halving`, twice the 16 × 4 budget), same fresh
+  maps × both seats, 200 games: 146–51–3, **+179 [+129, +238]** Elo vs raw Plato, about 20–35 s per searched turn.
+  Paired vs the critic's 16 × 4 on the same 200 games (+137 there): +0.050 [+0.003, +0.098] in score (about +35
+  Elo), just significant. More replies still help once breadth is held at 16; the best result so far, at twice the
+  compute.
 
 ## Not built yet
 
